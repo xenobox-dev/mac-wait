@@ -120,8 +120,11 @@ const plain = windows ? cmd : zsh;
 const which = windows ? "where xenobox" : "command -v xenobox";
 const whichPowershell = "$found = Get-Command xenobox -ErrorAction SilentlyContinue; if (-not $found) { exit 1 }; $found.Source; exit 0";
 
-if (windows) await registry("foreach ($scope in 'LocalMachine', 'CurrentUser') { Set-ExecutionPolicy -Scope $scope -ExecutionPolicy Undefined -Force -ErrorAction SilentlyContinue }; exit 0");
 await openTerminals();
+if (windows) {
+  const reset = await powershell("foreach ($scope in 'LocalMachine', 'CurrentUser') { Set-ExecutionPolicy -Scope $scope -ExecutionPolicy Undefined -Force }; if (Get-ExecutionPolicy -List | Where-Object { $_.ExecutionPolicy -ne 'Undefined' }) { Get-ExecutionPolicy -List | Out-String; exit 1 }; exit 0");
+  if (reset.status !== 0) throw new Error(`The execution policy is not the Windows default: ${reset.all}`);
+}
 if (!windows && (await zsh("command -v npm")).status !== 0) {
   appendFileSync(join(home, ".zprofile"), 'eval "$(/opt/homebrew/bin/brew shellenv)"\n');
   console.log(`SETUP ${machine} Homebrew added to .zprofile, as its installer asks`);
