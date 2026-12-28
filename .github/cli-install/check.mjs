@@ -1,6 +1,6 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { homedir, release, tmpdir } from "node:os";
+import { availableParallelism, homedir, release, tmpdir } from "node:os";
 import { join } from "node:path";
 
 const machine = process.env.MACHINE;
@@ -27,19 +27,25 @@ for (const args of [["init", "-q"], ["remote", "add", "origin", "https://github.
 }
 
 function start(program, args, env, options = {}) {
-  const { status, stdout, stderr, error } = spawnSync(program, args, { cwd: repo, env, encoding: "utf8", input: "", timeout: 180000, ...options });
-  if (error && error.code !== "ETIMEDOUT") throw error;
-  return { status, stdout, stderr, all: `${stdout}\n${stderr}` };
+  return new Promise((done, fail) => {
+    const child = spawn(program, args, { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"], timeout: 180000, ...options });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (text) => (stdout += text));
+    child.stderr.setEncoding("utf8").on("data", (text) => (stderr += text));
+    child.on("error", fail);
+    child.on("close", (status) => done({ status, stdout, stderr, all: `${stdout}\n${stderr}` }));
+  });
 }
 
-function registry(command) {
-  const answer = start("powershell.exe", ["-NoProfile", "-Command", command], process.env);
+async function registry(command) {
+  const answer = await start("powershell.exe", ["-NoProfile", "-Command", command], process.env);
   if (answer.status !== 0) throw new Error(answer.all);
   return answer.stdout;
 }
 
-function freshWindowsEnv() {
-  const saved = JSON.parse(registry("@{ machine = [Environment]::GetEnvironmentVariables('Machine'); user = [Environment]::GetEnvironmentVariables('User') } | ConvertTo-Json -Compress"));
+async function freshWindowsEnv() {
+  const saved = JSON.parse(await registry("@{ machine = [Environment]::GetEnvironmentVariables('Machine'); user = [Environment]::GetEnvironmentVariables('User') } | ConvertTo-Json -Compress"));
   const session = ["SystemRoot", "SystemDrive", "USERPROFILE", "USERNAME", "USERDOMAIN", "COMPUTERNAME", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PUBLIC", "ProgramData", "ALLUSERSPROFILE", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "CommonProgramFiles", "CommonProgramFiles(x86)", "CommonProgramW6432"];
   const env = Object.fromEntries(session.filter((name) => process.env[name]).map((name) => [name, process.env[name]]));
   const pathOf = (values) => Object.entries(values).find(([name]) => name.toLowerCase() === "path")?.[1];
@@ -48,9 +54,13 @@ function freshWindowsEnv() {
   return env;
 }
 
-const powershell = (command) => start("powershell.exe", ["-NoLogo", "-Command", command], freshWindowsEnv());
+let terminalEnv;
+const openTerminals = async () => {
+  if (windows) terminalEnv = await freshWindowsEnv();
+};
+const powershell = (command) => start("powershell.exe", ["-NoLogo", "-Command", command], terminalEnv);
 const powershellProgram = (command) => powershell(`${command}; if ($null -eq $LASTEXITCODE) { exit 99 }; exit $LASTEXITCODE`);
-const cmd = (command) => start("cmd.exe", ["/d", "/s", "/c", `"${command}"`], freshWindowsEnv(), { windowsVerbatimArguments: true });
+const cmd = (command) => start("cmd.exe", ["/d", "/s", "/c", `"${command}"`], terminalEnv, { windowsVerbatimArguments: true });
 const zsh = (command) => start("/bin/zsh", ["-lic", command], { HOME: home, USER: process.env.USER, LOGNAME: process.env.USER, SHELL: "/bin/zsh", TERM: "xterm-256color", LANG: "en_US.UTF-8", TMPDIR: tmpdir() });
 
 const line = (text) => text.replace(/\u001b\[[0-9;]*m/g, "").replace(/\s+/g, " ").trim();
@@ -63,29 +73,32 @@ const exited = (answer, wanted, ok = true) => {
 function commandChecks(way, terminal) {
   const run = (args) => terminal(`xenobox ${args}`);
   const signedOut = ["whoami", "status", "jobs", "runs", "logs", "timing", "usage", "bill", "bill payments", "bill alert", "storage list", "doctor"];
-  return [
-    [`${way}-version`, () => {
-      const answer = run("--version");
+  const independent = [
+    [`${way}-version`, async () => {
+      const answer = await run("--version");
       return exited(answer, 0, answer.stdout.trim() === `xenobox ${version}`);
     }],
-    [`${way}-help`, () => {
-      const answer = run("--help");
+    [`${way}-help`, async () => {
+      const answer = await run("--help");
       return exited(answer, 0, answer.stdout.includes("Usage: xenobox"));
     }],
-    ...signedOut.map((args) => [`${way}-signed-out-${args.replace(" ", "-")}`, () => {
-      const answer = run(args);
+    ...signedOut.map((args) => [`${way}-signed-out-${args.replace(" ", "-")}`, async () => {
+      const answer = await run(args);
       return exited(answer, 4, answer.all.includes("not signed in"));
     }]),
-    [`${way}-signed-out-json`, () => {
-      const answer = run("status --json");
+    [`${way}-signed-out-json`, async () => {
+      const answer = await run("status --json");
       return exited(answer, 4, answer.stdout.includes('"code":"sign_in_required"'));
     }],
-    [`${way}-migrate-dry-run`, () => {
-      const answer = run("migrate --dry-run");
+    [`${way}-migrate-dry-run`, async () => {
+      const answer = await run("migrate --dry-run");
       return exited(answer, 0, answer.stdout.includes("xenobox-macos-latest") && readFileSync(workflow, "utf8") === workflowText);
     }],
-    [`${way}-wrong-flag`, () => exited(run("jobs --no-such-flag"), 2)],
-    [`${way}-logout-signed-out`, () => exited(run("logout"), 0)],
+    [`${way}-wrong-flag`, async () => exited(await run("jobs --no-such-flag"), 2)],
+  ];
+  return [
+    { together: independent },
+    [`${way}-logout-signed-out`, async () => exited(await run("logout"), 0)],
   ];
 }
 
@@ -107,36 +120,37 @@ const plain = windows ? cmd : zsh;
 const which = windows ? "where xenobox" : "command -v xenobox";
 const whichPowershell = "$found = Get-Command xenobox -ErrorAction SilentlyContinue; if (-not $found) { exit 1 }; $found.Source; exit 0";
 
-if (windows) registry("foreach ($scope in 'LocalMachine', 'CurrentUser') { Set-ExecutionPolicy -Scope $scope -ExecutionPolicy Undefined -Force -ErrorAction SilentlyContinue }; exit 0");
-if (!windows && zsh("command -v npm").status !== 0) {
+if (windows) await registry("foreach ($scope in 'LocalMachine', 'CurrentUser') { Set-ExecutionPolicy -Scope $scope -ExecutionPolicy Undefined -Force -ErrorAction SilentlyContinue }; exit 0");
+await openTerminals();
+if (!windows && (await zsh("command -v npm")).status !== 0) {
   appendFileSync(join(home, ".zprofile"), 'eval "$(/opt/homebrew/bin/brew shellenv)"\n');
   console.log(`SETUP ${machine} Homebrew added to .zprofile, as its installer asks`);
 }
-const npmPrefix = plain("npm prefix -g").stdout.trim();
+const npmPrefix = (await plain("npm prefix -g")).stdout.trim();
 const npmFolder = windows ? npmPrefix : join(npmPrefix, "bin");
 const npmPackage = windows ? join(npmPrefix, "node_modules", "xenobox") : join(npmPrefix, "lib", "node_modules", "xenobox");
 const npmPrograms = (windows ? ["xenobox", "xenobox.cmd", "xenobox.ps1"] : ["xenobox"]).map((name) => join(npmFolder, name));
 
-const system = windows ? powershell("(Get-CimInstance Win32_OperatingSystem).Caption; $PSVersionTable.PSVersion.ToString(); 'execution policy ' + (Get-ExecutionPolicy)") : zsh("sw_vers -productVersion; uname -m");
-console.log(`MACHINE ${machine} ${line(system.stdout)} kernel ${release()} node ${line(plain("node --version").stdout)} npm ${line(plain("npm --version").stdout)} prefix ${npmPrefix}`);
-console.log(`PATH ${machine} ${line(plain(windows ? "echo %Path%" : "echo $PATH").stdout)}`);
+const system = await (windows ? powershell("(Get-CimInstance Win32_OperatingSystem).Caption; $PSVersionTable.PSVersion.ToString(); 'execution policy ' + (Get-ExecutionPolicy)") : zsh("sw_vers -productVersion; uname -m"));
+console.log(`MACHINE ${machine} ${line(system.stdout)} kernel ${release()} node ${line((await plain("node --version")).stdout)} npm ${line((await plain("npm --version")).stdout)} prefix ${npmPrefix}`);
+console.log(`PATH ${machine} ${line((await plain(windows ? "echo %Path%" : "echo $PATH")).stdout)}`);
 
 const npmChecks = [
   ...(windows
     ? [
-        ["npm-install-powershell", () => exited(powershellProgram(npmInstall), 0)],
-        ["npm-install-cmd", () => exited(cmd(npmInstall), 0)],
-        ["npm-path-powershell", () => inside(powershell(whichPowershell), npmFolder)],
-        ["npm-run-powershell", () => exited(powershellProgram("xenobox --version"), 0)],
+        ["npm-install-powershell", async () => exited(await powershellProgram(npmInstall), 0)],
+        ["npm-install-cmd", async () => exited(await cmd(npmInstall), 0)],
+        ["npm-path-powershell", async () => inside(await powershell(whichPowershell), npmFolder)],
+        ["npm-run-powershell", async () => exited(await powershellProgram("xenobox --version"), 0)],
       ]
     : [
-        ["npm-install", () => exited(zsh(npmInstall), 0)],
-        ["npm-update", () => exited(zsh(npmInstall), 0)],
+        ["npm-install", async () => exited(await zsh(npmInstall), 0)],
+        ["npm-update", async () => exited(await zsh(npmInstall), 0)],
       ]),
-  ["npm-path", () => inside(plain(which), npmFolder)],
+  ["npm-path", async () => inside(await plain(which), npmFolder)],
   ...commandChecks("npm", plain),
-  ["npm-uninstall", () => exited(plain("npm uninstall -g xenobox"), 0)],
-  ["npm-command-gone", () => missing(plain(which))],
+  ["npm-uninstall", async () => exited(await plain("npm uninstall -g xenobox"), 0)],
+  ["npm-command-gone", async () => missing(await plain(which))],
   ["npm-files-gone", () => left([npmPackage, ...npmPrograms, signInFolder])],
 ];
 
@@ -149,41 +163,41 @@ const afterPathLine = (command) => zsh(pathLine ? `${pathLine}\n${command}` : co
 
 const scriptChecks = windows
   ? [
-      ["script-install", () => {
-        const answer = powershell(install);
+      ["script-install", async () => {
+        const answer = await powershell(install);
         return exited(answer, 0, answer.stdout.includes(installed));
       }],
-      ["script-update-same-shell", () => {
-        const answer = powershellProgram(`${install}; xenobox --version`);
+      ["script-update-same-shell", async () => {
+        const answer = await powershellProgram(`${install}; xenobox --version`);
         return exited(answer, 0, answer.stdout.trim().endsWith(`xenobox ${version}`));
       }],
-      ["script-path", () => inside(powershell(whichPowershell), scriptFolder)],
-      ["script-path-cmd", () => inside(cmd(which), scriptFolder)],
+      ["script-path", async () => inside(await powershell(whichPowershell), scriptFolder)],
+      ["script-path-cmd", async () => inside(await cmd(which), scriptFolder)],
       ...commandChecks("script", powershellProgram),
-      ["script-uninstall", () => {
-        const answer = powershell('Remove-Item "$env:LOCALAPPDATA\\Programs\\xenobox\\xenobox.exe"');
-        registry(`$kept = [Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { $_ -ne '${scriptFolder}' }; [Environment]::SetEnvironmentVariable('Path', ($kept -join ';'), 'User')`);
+      ["script-uninstall", async () => {
+        const answer = await powershell('Remove-Item "$env:LOCALAPPDATA\\Programs\\xenobox\\xenobox.exe"');
+        await registry(`$kept = [Environment]::GetEnvironmentVariable('Path', 'User') -split ';' | Where-Object { $_ -ne '${scriptFolder}' }; [Environment]::SetEnvironmentVariable('Path', ($kept -join ';'), 'User')`);
         return exited(answer, 0);
       }],
-      ["script-command-gone", () => missing(powershell(whichPowershell))],
+      ["script-command-gone", async () => missing(await powershell(whichPowershell))],
     ]
   : [
-      ["script-install", () => {
-        const answer = zsh(install);
+      ["script-install", async () => {
+        const answer = await zsh(install);
         pathLine = answer.stdout.match(/^Add it to your PATH: (.+)$/m)?.[1] ?? "";
         return exited(answer, 0, answer.stdout.includes(installed));
       }],
-      ["script-update-same-shell", () => {
-        const answer = zsh(`${install}\n${pathLine}\nxenobox --version`);
+      ["script-update-same-shell", async () => {
+        const answer = await zsh(`${install}\n${pathLine}\nxenobox --version`);
         return exited(answer, 0, answer.stdout.trim().endsWith(`xenobox ${version}`));
       }],
-      ["script-path", () => {
-        const answer = inside(zsh(which), scriptFolder);
+      ["script-path", async () => {
+        const answer = inside(await zsh(which), scriptFolder);
         return result(answer.ok, `${answer.detail} after running what the installer printed: ${pathLine || "nothing"}`);
       }],
       ...commandChecks("script", afterPathLine),
-      ["script-uninstall", () => exited(zsh("rm ~/.local/bin/xenobox"), 0)],
-      ["script-command-gone", () => missing(afterPathLine(which))],
+      ["script-uninstall", async () => exited(await zsh("rm ~/.local/bin/xenobox"), 0)],
+      ["script-command-gone", async () => missing(await afterPathLine(which))],
     ];
 scriptChecks.push(["script-files-gone", () => {
   const answer = left([scriptProgram, signInFolder]);
@@ -191,13 +205,22 @@ scriptChecks.push(["script-files-gone", () => {
   return result(answer.ok, answer.detail + folder);
 }]);
 
-const checks = [...npmChecks, ...scriptChecks];
-console.log(`DEFINED ${machine} ${checks.length} checks for xenobox ${version}`);
+const stages = [...npmChecks, ...scriptChecks].map((stage) => stage.together ?? [stage]);
+const defined = stages.flat().length;
+console.log(`DEFINED ${machine} ${defined} checks for xenobox ${version}`);
 let failed = 0;
-for (const [name, check] of checks) {
-  const { ok, detail } = check();
-  if (!ok) failed += 1;
-  console.log(`CHECK ${machine} ${name} ${ok ? "PASS" : "FAIL"} ${detail}`);
+for (const stage of stages) {
+  await openTerminals();
+  const results = [];
+  const waiting = stage.entries();
+  await Promise.all(Array.from({ length: availableParallelism() }, async () => {
+    for (const [index, [, check]] of waiting) results[index] = await check();
+  }));
+  for (const [index, [name]] of stage.entries()) {
+    const { ok, detail } = results[index];
+    if (!ok) failed += 1;
+    console.log(`CHECK ${machine} ${name} ${ok ? "PASS" : "FAIL"} ${detail}`);
+  }
 }
-console.log(`DONE ${machine} ${checks.length} checks, ${failed} failed`);
+console.log(`DONE ${machine} ${defined} checks, ${failed} failed`);
 process.exitCode = failed ? 1 : 0;
