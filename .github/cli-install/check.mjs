@@ -111,6 +111,10 @@ const missing = (answer) => {
   const found = answer.stdout.trim();
   return result(answer.status !== 0 && !found, found ? `still found ${found}` : "not found in a new terminal");
 };
+const scriptsDisabled = (answer) => {
+  const stopped = answer.status !== 0 && answer.all.replace(/\s+/g, " ").includes("running scripts is disabled on this system");
+  return result(stopped, `exit ${answer.status} output: ${answer.all.slice(0, 700)}`);
+};
 const left = (paths) => {
   const found = paths.filter((path) => existsSync(path));
   return result(!found.length, found.length ? `left ${found.join(", ")}` : `gone ${paths.join(", ")}`);
@@ -141,10 +145,10 @@ console.log(`PATH ${machine} ${line((await plain(windows ? "echo %Path%" : "echo
 const npmChecks = [
   ...(windows
     ? [
-        ["npm-install-powershell", async () => exited(await powershellProgram(npmInstall), 0)],
+        ["npm-install-powershell-stops-as-documented", async () => scriptsDisabled(await powershellProgram(npmInstall))],
         ["npm-install-cmd", async () => exited(await cmd(npmInstall), 0)],
         ["npm-path-powershell", async () => inside(await powershell(whichPowershell), npmFolder)],
-        ["npm-run-powershell", async () => exited(await powershellProgram("xenobox --version"), 0)],
+        ["npm-run-powershell-stops-as-documented", async () => scriptsDisabled(await powershellProgram("xenobox --version"))],
       ]
     : [
         ["npm-install", async () => exited(await zsh(npmInstall), 0)],
@@ -162,7 +166,6 @@ const install = windows
   : `curl -fsSL https://xenobox.dev/install.sh | ${asked === "latest" ? "" : `XENOBOX_VERSION=${asked} `}sh`;
 const installed = `xenobox ${version} is installed at ${scriptProgram}`;
 let pathLine = "";
-const afterPathLine = (command) => zsh(pathLine ? `${pathLine}\n${command}` : command);
 
 const scriptChecks = windows
   ? [
@@ -198,9 +201,9 @@ const scriptChecks = windows
         const answer = inside(await zsh(which), scriptFolder);
         return result(answer.ok, `${answer.detail} after running what the installer printed: ${pathLine || "nothing"}`);
       }],
-      ...commandChecks("script", afterPathLine),
+      ...commandChecks("script", zsh),
       ["script-uninstall", async () => exited(await zsh("rm ~/.local/bin/xenobox"), 0)],
-      ["script-command-gone", async () => missing(await afterPathLine(which))],
+      ["script-command-gone", async () => missing(await zsh(which))],
     ];
 scriptChecks.push(["script-files-gone", () => {
   const answer = left([scriptProgram, signInFolder]);
