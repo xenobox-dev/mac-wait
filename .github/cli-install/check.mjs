@@ -139,7 +139,8 @@ const npmPackage = windows ? join(npmPrefix, "node_modules", "xenobox") : join(n
 const npmPrograms = (windows ? ["xenobox", "xenobox.cmd", "xenobox.ps1"] : ["xenobox"]).map((name) => join(npmFolder, name));
 
 const system = await (windows ? powershell("(Get-CimInstance Win32_OperatingSystem).Caption; $PSVersionTable.PSVersion.ToString(); 'execution policy ' + (Get-ExecutionPolicy)") : zsh("sw_vers -productVersion; uname -m"));
-console.log(`MACHINE ${machine} ${line(system.stdout)} kernel ${release()} node ${line((await plain("node --version")).stdout)} npm ${line((await plain("npm --version")).stdout)} prefix ${npmPrefix}`);
+const machineLine = `${machine} ${line(system.stdout)} kernel ${release()} node ${line((await plain("node --version")).stdout)} npm ${line((await plain("npm --version")).stdout)} prefix ${npmPrefix}`;
+console.log(`MACHINE ${machineLine}`);
 console.log(`PATH ${machine} ${line((await plain(windows ? "echo %Path%" : "echo $PATH")).stdout)}`);
 
 const npmChecks = [
@@ -215,6 +216,8 @@ const stages = [...npmChecks, ...scriptChecks].map((stage) => stage.together ?? 
 const defined = stages.flat().length;
 console.log(`DEFINED ${machine} ${defined} checks for xenobox ${version}`);
 let failed = 0;
+const passed = [];
+const broken = [];
 for (const stage of stages) {
   await openTerminals();
   const results = [];
@@ -224,9 +227,17 @@ for (const stage of stages) {
   }));
   for (const [index, [name]] of stage.entries()) {
     const { ok, detail } = results[index];
-    if (!ok) failed += 1;
+    if (ok) passed.push(name);
+    else {
+      failed += 1;
+      broken.push(`${name} ${detail.slice(0, 300)}`);
+    }
     console.log(`CHECK ${machine} ${name} ${ok ? "PASS" : "FAIL"} ${detail}`);
   }
 }
 console.log(`DONE ${machine} ${defined} checks, ${failed} failed`);
+const notice = (title, text) => console.log(`::notice title=${title}::${text.replaceAll("%", "%25").replaceAll("\r", "%0D").replaceAll("\n", "%0A")}`);
+notice("machine", `xenobox ${version} on ${machineLine}\n${defined} defined, ${passed.length} passed, ${failed} failed\n${pathLine ? `The installer printed: ${pathLine}` : "The installer printed no PATH line"}`);
+notice("passed", passed.join(" "));
+if (broken.length) notice("failed", broken.join("\n"));
 process.exitCode = failed ? 1 : 0;
