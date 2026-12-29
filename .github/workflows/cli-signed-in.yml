@@ -1,0 +1,35 @@
+name: CLI signed in
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/cli-signed-in.yml
+      - .github/cli-signed-in/**
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-11-arm, macos-latest]
+    env:
+      MACHINE: ${{ matrix.os }}
+      ORG: xenoci-qa-test
+      RUN: ${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: node .github/cli-signed-in/check.mjs link
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: link-${{ matrix.os }}
+          path: link.json
+          retention-days: 1
+      - run: node .github/cli-signed-in/check.mjs use
