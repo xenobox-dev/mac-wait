@@ -95,6 +95,18 @@ function commandChecks(way, terminal) {
       return exited(answer, 0, answer.stdout.includes("xenobox-macos-latest") && readFileSync(workflow, "utf8") === workflowText);
     }],
     [`${way}-wrong-flag`, async () => exited(await run("jobs --no-such-flag"), 2)],
+    [`${way}-agent-signed-out`, async () => {
+      const answer = await run("status --agent");
+      return exited(answer, 7, JSON.parse(answer.stdout || "{}").error?.code === "sign_in_required");
+    }],
+    [`${way}-agent-wrong-command`, async () => {
+      const answer = await run("no-such-command --agent");
+      return exited(answer, 2, JSON.parse(answer.stdout || "{}").error?.code === "usage");
+    }],
+    [`${way}-agent-doctor`, async () => {
+      const answer = await run("doctor --agent");
+      return exited(answer, 7, JSON.parse(answer.stdout || "{}").checks?.[0]?.id === "sign_in");
+    }],
   ];
   return [
     { together: independent },
