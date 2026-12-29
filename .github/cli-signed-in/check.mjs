@@ -10,7 +10,8 @@ const windows = process.platform === "win32";
 const home = homedir();
 const program = windows ? join(process.env.LOCALAPPDATA, "Programs", "xenobox", "xenobox.exe") : join(home, ".local", "bin", "xenobox");
 const signInFolder = windows ? join(process.env.APPDATA, "xenobox") : join(home, ".config", "xenobox");
-const shell = (command, options = {}) => spawnSync(windows ? "powershell.exe" : "/bin/zsh", windows ? ["-NoLogo", "-NoProfile", "-Command", command] : ["-lic", command], { encoding: "utf8", timeout: 180000, ...options });
+const { PSModulePath: _, ...terminalEnv } = process.env;
+const shell = (command, options = {}) => spawnSync(windows ? "powershell.exe" : "/bin/zsh", windows ? ["-NoLogo", "-NoProfile", "-Command", command] : ["-lic", command], { encoding: "utf8", timeout: 180000, env: terminalEnv, ...options });
 const xenobox = (...args) => spawnSync(program, args, { encoding: "utf8", timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
 const results = [];
 const check = (name, ok, detail) => {
@@ -24,7 +25,7 @@ const exits = (name, answer, wanted, ok = true) => check(name, answer.status ===
 
 if (mode === "link") {
   const install = shell(windows ? "irm https://xenobox.dev/install.ps1 | iex" : "curl -fsSL https://xenobox.dev/install.sh | sh");
-  if (install.status !== 0 || !existsSync(program)) throw new Error(`install ended with ${install.status}`);
+  if (install.status !== 0 || !existsSync(program)) throw new Error(`install ended with ${install.status}: ${`${install.stdout} ${install.stderr}`.slice(-600)}`);
   const answer = xenobox("login", "--no-wait", "--no-browser", "--json");
   writeFileSync("link.json", JSON.stringify({ url: parsed(answer).url }));
 } else {
